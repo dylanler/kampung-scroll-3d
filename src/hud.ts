@@ -3,6 +3,11 @@ import '@fontsource-variable/fraunces/standard.css'
 import './style.css'
 import { clamp } from './art'
 import { ambience } from './sound'
+import { studio, type EasterEggId } from './studioState'
+import { raycastWorld } from './render'
+import { triggerEasterEggById } from './easterEggs'
+import { triggerBurst } from './atmosphere'
+import { sampans } from './life'
 
 const icon = (content: string, view = '0 0 24 24') =>
   `<svg viewBox="${view}" aria-hidden="true" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round">${content}</svg>`
@@ -125,7 +130,20 @@ const target = { ...state }
 const keys = new Set<string>()
 let active = -1,
   velocity = 0,
-  previous = 0
+  previous = 0,
+  cruiseDir = 1
+export function syncDayTarget(d: number) {
+  target.day = clamp(d, 0, 1)
+  sunlight.valueAsNumber = target.day
+  updateUI()
+}
+export function jumpToX(xVal: number) {
+  studio.autoCruise = false
+  velocity = 0
+  target.x = clamp(xVal, -54, 54)
+  target.zoom = 1.45
+  studio.notify(false)
+}
 function label(btn: HTMLElement, title: string) {
   btn.title = title
   btn.setAttribute('aria-label', title)
@@ -152,9 +170,12 @@ function changeZoom(delta: number) {
 get('#closer').onclick = () => changeZoom(0.243)
 get('#further').onclick = () => changeZoom(-0.243)
 function jump(i: number) {
+  studio.autoCruise = false
   velocity = 0
   target.x = i * 27 - 54
   target.zoom = 1
+  ambience.playChapterCue(i)
+  studio.notify(false)
 }
 locations.forEach((button, i) => button.addEventListener('click', () => jump(i)))
 timeline.oninput = () => {
@@ -190,14 +211,27 @@ function updateUI() {
   get<HTMLButtonElement>('#further').disabled = target.zoom <= 0.81
 }
 const pointers = new Map<number, { x: number; y: number }>()
+let downX = 0,
+  downY = 0,
+  movedDist = 0,
+  tapPointerId = -1
 function pinch() {
   const [a, b] = [...pointers.values()]
   return Math.hypot(a.x - b.x, a.y - b.y)
 }
 canvas.onpointerdown = (e) => {
   if (e.button !== 0) return
+  void ambience.unlockIfEnabled()
   canvas.setPointerCapture(e.pointerId)
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  if (pointers.size === 1) {
+    downX = e.clientX
+    downY = e.clientY
+    movedDist = 0
+    tapPointerId = e.pointerId
+  } else {
+    tapPointerId = -1
+  }
   velocity = 0
   target.x = state.x
   previous = e.timeStamp
@@ -206,6 +240,9 @@ canvas.onpointerdown = (e) => {
 canvas.onpointermove = (e) => {
   const pt = pointers.get(e.pointerId)
   if (!pt) return
+  if (e.pointerId === tapPointerId) {
+    movedDist = Math.max(movedDist, Math.hypot(e.clientX - downX, e.clientY - downY))
+  }
   const multi = pointers.size > 1,
     dist = multi ? pinch() : 1
   const dx = ((pt.x - e.clientX) * 25.924) / innerHeight / state.zoom
@@ -214,6 +251,10 @@ canvas.onpointermove = (e) => {
   if (multi) {
     if (dist > 4 && pinch() > 4) changeZoom(Math.log(pinch() / dist))
   } else {
+    if (movedDist > 5 && studio.autoCruise) {
+      studio.autoCruise = false
+      studio.notify(false)
+    }
     target.x = state.x = clamp(state.x + dx, -54, 54)
     velocity = 0.6 * velocity + 0.4 * clamp((dx * 1000) / Math.max(10, e.timeStamp - previous), -36, 36)
     previous = e.timeStamp
@@ -221,9 +262,31 @@ canvas.onpointermove = (e) => {
   }
 }
 canvas.onlostpointercapture = (e) => {
+  const wasTap = e.pointerId === tapPointerId && movedDist < 7 && pointers.size === 1
   pointers.delete(e.pointerId)
   if (e.timeStamp - previous > 128 || pointers.size) velocity = 0
   if (!pointers.size) canvas.classList.remove('dragging')
+  if (wasTap) {
+    const hit = raycastWorld(e.clientX, e.clientY)
+    if (hit?.kind === 'egg') {
+      triggerEasterEggById(hit.id as EasterEggId)
+    } else if (hit?.kind === 'water') {
+      let boatHit = false
+      for (const s of sampans) {
+        const d = Math.hypot(s.root.position.x - hit.point.x, s.root.position.z - hit.point.z)
+        if (d < 4.1) {
+          s.boostUntil = performance.now() / 1000 + 3.0
+          boatHit = true
+        }
+      }
+      if (boatHit) {
+        ambience.playBoatBell()
+        triggerBurst(hit.point.x, 0.25, hit.point.z, 'ripple', 20)
+      } else {
+        triggerBurst(hit.point.x, 0.14, hit.point.z, 'ripple', 10)
+      }
+    }
+  }
 }
 canvas.addEventListener(
   'wheel',
@@ -256,16 +319,34 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => keys.delete(e.code))
 window.addEventListener('blur', () => keys.clear())
 export function controls(dt: number) {
+  const feel = studio.feel
   if (!pointers.size) {
     const dir = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'))
-    if (dir) velocity = 0
-    target.x = clamp(target.x + dt * (velocity + (dir * 12) / state.zoom), -54, 54)
-    velocity *= Math.exp(-dt * 6.6)
-    if (Math.abs(velocity) < 0.02) velocity = 0
+    if (dir) {
+      velocity = 0
+      if (studio.autoCruise) {
+        studio.autoCruise = false
+        studio.notify(false)
+      }
+    }
+    if (studio.autoCruise) {
+      target.x += dt * 3.1 * feel * cruiseDir
+      if (target.x >= 53.6) {
+        target.x = 53.6
+        cruiseDir = -1
+      } else if (target.x <= -53.6) {
+        target.x = -53.6
+        cruiseDir = 1
+      }
+    } else {
+      target.x = clamp(target.x + dt * (velocity + (dir * 12 * feel) / state.zoom), -54, 54)
+      velocity *= Math.exp(-dt * (6.6 / Math.sqrt(feel)))
+      if (Math.abs(velocity) < 0.02) velocity = 0
+    }
   }
   const before = state.x
   for (const key of ['x', 'zoom', 'day'] as const) {
-    const factor = key === 'x' ? 5.72 : 10.45
+    const factor = key === 'x' ? 5.72 * feel : 10.45
     state[key] += (target[key] - state[key]) * (1 - Math.exp(-dt * factor))
     if (Math.abs(target[key] - state[key]) < 0.00065) state[key] = target[key]
   }

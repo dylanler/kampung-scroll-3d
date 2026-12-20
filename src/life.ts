@@ -18,9 +18,24 @@ import {
   scene,
   motions,
   animated,
+  lights,
+  halos,
   type V,
 } from './art'
 import { blooms } from './plants'
+import { registerKompangBoost } from './easterEggs'
+
+let kompangBoostUntil = 0
+let lifeClock = 0
+registerKompangBoost((sec: number) => {
+  kompangBoostUntil = Math.max(kompangBoostUntil, lifeClock + sec)
+})
+
+export interface SampanHandle {
+  root: T.Group
+  boostUntil: number
+}
+export const sampans: SampanHandle[] = []
 
 const shirts = [
   '#dc4431',
@@ -101,8 +116,10 @@ export function person(
           arm.scale.setScalar(size)
           animated(arm, 2)
           motions.push((t) => {
-            const stroke = Math.max(0, sin((TAU * t) / 0.43 + x * 0.159))
-            arm.rotation.set(-stroke * 0.67, angle + stroke * 0.647, 0, 'YXZ')
+            lifeClock = t
+            const excited = t < kompangBoostUntil ? 1.85 : 1.0
+            const stroke = Math.max(0, sin(((TAU * t) / 0.43) * excited + x * 0.159))
+            arm.rotation.set(-stroke * (excited > 1 ? 0.92 : 0.67), angle + stroke * 0.647, 0, 'YXZ')
           })
         } else {
           g.rod(skin, elbow, hand, 0.06, 0.053)
@@ -292,9 +309,25 @@ export function sampan(
     g.cyl(wood, -1.237, 1.66, 0, 0.026, 0.719)
     g.face(red, [-1.237, 2.006, 0], [-1.237, 1.691, 0], [-1.919, 1.816, 0.107])
   }
+  // Warm heritage bow lantern on river sampans so vessels shimmer along Sungai Melaka at Senja/Malam
+  if (moving || canopy) {
+    g.rod(teak, [-len * 0.86, 0.56, 0], [-len * 0.98, 1.18, 0], 0.024)
+    g.using(lights, () => {
+      g.orb('#ffcf6e', -len * 0.98, 1.04, 0, 0.105, 0.135, 0.105)
+    })
+  }
   if (cargo || moving) person(g, 1.405, -0.023, 0, 1.112, 0.931, 'straw', 'row')
   const root = g.finish()
   root.scale.setScalar(size)
+  if (moving || canopy) {
+    // Attach subtle lantern halo directly to boat root so it moves with the vessel
+    const bowHalo = new T.Sprite(halos)
+    bowHalo.position.set(-len * 0.98, 1.04, 0.14)
+    bowHalo.scale.setScalar(1.18)
+    bowHalo.updateMatrix()
+    bowHalo.matrixAutoUpdate = false
+    root.add(bowHalo)
+  }
   const paddle = new Art()
   if (cargo || moving) {
     paddle.rod(teak, [0, 0.783, 0], [0, -1.146, 0], 0.038)
@@ -319,16 +352,21 @@ export function sampan(
   animated(wake, 2)
   wake.scale.setScalar(size)
   const phase = rand(0, TAU)
+  const handle: SampanHandle = { root, boostUntil: 0 }
+  sampans.push(handle)
   motions.push((t) => {
+    const boosted = t < handle.boostUntil ? 1 : 0
     const pos = moving ? ((x + 93 + t * 0.69) % 186) - 93 : x
     const turn = angle + (moving ? -0.115 * cos(pos * 0.142) : 0.026 * sin(t * 0.56 + phase))
+    const bobExtra = boosted ? 0.065 * sin(t * 9.5) : 0
     root.position.set(
       pos,
-      0.057 + 0.039 * sin(t * 1.9 + phase),
+      0.057 + 0.039 * sin(t * 1.9 + phase) + bobExtra,
       moving ? z + 0.716 * sin(pos * 0.142) + 3.247 * Math.exp(-(((pos + 54) / 10.722) ** 2)) : z,
     )
     root.rotation.set(0.042 * sin(t * 1.446 + phase), turn, 0.014 * cos(t * 1.46 + phase), 'YXZ')
-    oar.rotation.set(-0.553 + 0.119 * cos(t * 2 + phase), 0.81, 0.49 * sin(t * 2 + phase))
+    const oarSpeed = boosted ? 4.4 : 2.0
+    oar.rotation.set(-0.553 + 0.119 * cos(t * oarSpeed + phase), 0.81, 0.49 * sin(t * oarSpeed + phase))
     wake.position.set(pos, 0.004 * sin(2 * t), root.position.z)
     wake.rotation.y = turn
   })

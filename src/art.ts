@@ -30,14 +30,27 @@ export const windows = new T.MeshBasicMaterial({ vertexColors: true })
 const shadowMat = new T.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity: 0.68, vertexColors: true })
 export const wind = { value: 0 }
 export const lanternPower = { value: 0 }
+export const wetness = { value: 0.24 }
+export const rimColor = { value: new T.Color(0xffb866) }
+export const rimStrength = { value: 0.52 }
+export const causticStrength = { value: 0.28 }
+export const mistColor = { value: new T.Color(0xffdfa6) }
+export const mistStrength = { value: 0.22 }
 export function animated(group: T.Object3D, layer = 1) {
   group.traverse((obj) => obj.layers.set(layer))
 }
-// Fine pigment grain on painted surfaces, with broader variations in the limewash.
+// Fine pigment grain on painted surfaces, with broader variations in the limewash,
+// PBR riverbank wetness, animated water caustics, and Black Myth Fresnel rim lighting.
 for (const mat of [standard, foliage]) {
   mat.onBeforeCompile = (s) => {
     s.uniforms.wind = wind
     s.uniforms.lanternPower = lanternPower
+    s.uniforms.wetness = wetness
+    s.uniforms.rimColor = rimColor
+    s.uniforms.rimStrength = rimStrength
+    s.uniforms.causticStrength = causticStrength
+    s.uniforms.mistColor = mistColor
+    s.uniforms.mistStrength = mistStrength
     s.vertexShader =
       'varying vec3 vPigment,vTown; uniform float wind;\n' +
       s.vertexShader.replace(
@@ -47,15 +60,18 @@ for (const mat of [standard, foliage]) {
       vPigment = position; vTown=(modelMatrix*vec4(position,1.)).xyz;
       ${
         mat === foliage
-          ? `transformed.x += .075*sin(wind*1.24 + position.x*1.55 + position.y*.7)*smoothstep(3.,9.,position.y);
-        transformed.y += .095*sin(wind*1.62+position.z*1.4+position.x)*smoothstep(2.,8.,position.y);`
+          ? `transformed.x += .088*sin(wind*1.28 + position.x*1.55 + position.y*.7)*smoothstep(2.5,9.,position.y);
+        transformed.y += .098*sin(wind*1.65+position.z*1.4+position.x)*smoothstep(2.,8.,position.y);
+        transformed.z += .042*cos(wind*1.12+position.x*.9+position.z*1.2)*smoothstep(3.,10.,position.y);`
           : ''
       }
     `,
       )
     s.fragmentShader =
       `
-      varying vec3 vPigment,vTown; uniform float lanternPower;
+      varying vec3 vPigment,vTown;
+      uniform float wind, lanternPower, wetness, rimStrength, causticStrength, mistStrength;
+      uniform vec3 rimColor, mistColor;
       float grain(vec3 p){
         p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);
       }
@@ -64,7 +80,22 @@ for (const mat of [standard, foliage]) {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-      diffuseColor.rgb *= .92 + .11*grain(floor(vPigment*48.))+.05*grain(floor(vPigment*12.));
+      float microGrain = grain(floor(vPigment*48.));
+      float macroWash = grain(floor(vPigment*12.));
+      diffuseColor.rgb *= .91 + .12*microGrain + .055*macroWash;
+      // Damp tropical patina along the tidal stone quay & lower timber pilings
+      float waterLine = 1.0 - smoothstep(0.15, 1.48, vTown.y);
+      float dampMask = clamp(waterLine * (0.45 + 0.55 * wetness) + wetness * 0.24 * macroWash, 0.0, 0.72);
+      diffuseColor.rgb *= 1.0 - dampMask * 0.26;
+    `,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+      float wetLine = 1.0 - smoothstep(0.05, 1.55, vTown.y);
+      float rainSheen = wetness * (0.48 + 0.34 * grain(floor(vPigment * 16.)));
+      float surfaceWet = clamp(wetLine * 0.65 + rainSheen, 0.0, 0.88);
+      roughnessFactor = mix(roughnessFactor, 0.16, surfaceWet);
     `,
         )
         .replace(
@@ -75,13 +106,40 @@ for (const mat of [standard, foliage]) {
       float shore = 4.37+1.15*sin(vTown.x*.142+.25)+.54*sin(vTown.x*.27);
       vec3 spot = vec3(lampX, vTown.y-2.35, vTown.z-shore);
       vec3 shop = vec3(mod(vTown.x+.565+2.676,5.352)-2.676,vTown.y-2.85,vTown.z);
-      float pool = .78/(1.+dot(spot,spot)) + 1.24/(.79+dot(shop,shop));
-      outgoingLight += diffuseColor.rgb*vec3(1.,.471,.142)*pool*lanternPower;
+      float pool = .82/(1.+dot(spot,spot)) + 1.32/(.76+dot(shop,shop));
+      outgoingLight += diffuseColor.rgb*vec3(1.,.485,.152)*pool*lanternPower;
+
+      // View-space Fresnel rim lighting to carve heritage silhouettes cleanly
+      vec3 viewDir = normalize(vViewPosition);
+      float fresnel = pow(1.0 - clamp(abs(dot(normalize(normal), viewDir)), 0.0, 1.0), 3.1);
+      float rimHeight = smoothstep(0.4, 3.2, vTown.y);
+      outgoingLight += rimColor * fresnel * rimStrength * (0.28 + 0.72 * rimHeight) * (0.45 + 0.55 * diffuseColor.rgb);
+
+      // Animated Melaka River water-bounce caustics along quay walls, jetties & bridge arches
+      float nearRiver = (1.0 - smoothstep(0.1, 2.85, vTown.y)) * smoothstep(1.2, 5.2, vTown.z);
+      if (nearRiver > 0.01) {
+        float c1 = sin(vTown.x * 2.7 + wind * 2.1 + vTown.y * 3.1);
+        float c2 = cos(vTown.x * 1.9 - wind * 1.65 + vTown.z * 2.4);
+        float caustic = pow(clamp(0.5 + 0.5 * c1 * c2, 0.0, 1.0), 3.0);
+        outgoingLight += vec3(0.45, 0.88, 0.82) * caustic * nearRiver * causticStrength;
+      }
+
+      ${
+        mat === foliage
+          ? `// Warm backlit tropical leaf translucency
+      float sss = pow(clamp(1.0 - abs(dot(normalize(normal), viewDir)), 0.0, 1.0), 2.0);
+      outgoingLight += diffuseColor.rgb * rimColor * sss * rimStrength * 0.42;`
+          : ''
+      }
+
+      // Subtle low-lying humid riverbank mist veil
+      float hMist = (1.0 - smoothstep(0.3, 6.2, vTown.y)) * smoothstep(6.0, -16.0, vTown.z);
+      outgoingLight = mix(outgoingLight, mistColor * 0.78, clamp(hMist * mistStrength, 0.0, 0.34));
       #include <opaque_fragment>
     `,
         )
   }
-  mat.customProgramCacheKey = () => (mat === foliage ? 'leaves' : 'walls')
+  mat.customProgramCacheKey = () => (mat === foliage ? 'leaves-aaa' : 'walls-aaa')
 }
 type Paint = string | number | T.Color
 const colors = new Map<Paint, T.Color>()
@@ -252,6 +310,8 @@ export class Art {
       mesh.castShadow = shadow && (mat === standard || mat === foliage)
       mesh.receiveShadow = shadow
       if (mat === foliage || mat === lights) animated(mesh)
+      mesh.updateMatrix()
+      mesh.matrixAutoUpdate = false
       group.add(mesh)
     }
     this.data.clear()
@@ -290,6 +350,8 @@ export function plaque(
   plane.scale.set(w, h, 1)
   plane.position.set(x, y, z)
   plane.applyMatrix4(g.matrix)
+  plane.updateMatrix()
+  plane.matrixAutoUpdate = false
   scene.add(plane)
 }
 const haloMap = texture(128, 128, (ctx) => {
@@ -313,6 +375,8 @@ export function glow(g: Art, x: number, y: number, z: number, size: number) {
   const sp = new T.Sprite(halos)
   sp.position.set(x, y, z).applyMatrix4(g.matrix)
   sp.scale.setScalar(size)
+  sp.updateMatrix()
+  sp.matrixAutoUpdate = false
   animated(sp)
   scene.add(sp)
 }

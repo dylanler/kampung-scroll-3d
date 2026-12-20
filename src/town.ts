@@ -21,6 +21,8 @@ import { garland, shop, roof, deck } from './architecture'
 import { person, walker, sampan, bicycle } from './life'
 import { tree, palm, pot, blooms, parasol } from './plants'
 import { market, village, jetty, cafe, lanes } from './chapters'
+import { initAtmosphere } from './atmosphere'
+import { initEasterEggs } from './easterEggs'
 
 function lamp(g: Art, x: number, z: number) {
   const c = '#213e38'
@@ -268,4 +270,6 @@ export function world() {
   jetty()
   cafe()
   lanes()
+  initAtmosphere()
+  initEasterEggs()
 }
